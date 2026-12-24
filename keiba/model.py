@@ -27,6 +27,7 @@ ALL = HERE / "data" / "all"
 OLD_CSV = HERE / "data" / "jra_graded_results.csv"
 OUT = HERE / "site" / "data.json"
 OUT_UP = HERE / "site" / "upcoming.json"
+OUT_RACES = HERE / "site" / "races.json"  # 過去レースの予想と結果(重いので画面で必要なときだけ読む)
 PRIOR_N = 20  # 騎手/調教師の勝率は平均に引き寄せる(少数サンプルの過大評価を防ぐ)
 VIEW_DAYS = 45  # サイトで閲覧できる重賞以外のレースは直近これだけ(JSONを軽くする)
 
@@ -35,13 +36,20 @@ KLASS = {"新馬": 0, "未勝利": 1, "500万下": 2, "1勝クラス": 2, "1000�
 GRADE_LV = {"G3": 6, "G2": 7, "G1": 8}
 
 
+def clean_jockey(s: pd.Series) -> pd.Series:
+    """見習い・女性騎手の印(▲△☆★◇)を外す。残すと同じ騎手が別人扱いになり、出馬表(印なし)とも合わない。"""
+    return s.fillna("").str.replace(r"^[▲△☆★◇]+", "", regex=True)
+
+
 def load() -> pd.DataFrame:
     files = sorted(glob.glob(str(ALL / "*.csv.gz")))
     df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True) if files else pd.read_csv(OLD_CSV)
     df["grade"] = df["grade"].fillna("")
     df["klass"] = df.get("klass", pd.Series("", index=df.index)).fillna("")
     df["venue"] = df.get("venue", pd.Series("", index=df.index)).fillna("")
+    df["jockey"] = clean_jockey(df["jockey"])
     df["race_no"] = df.get("race_no", pd.Series(0, index=df.index)).fillna(0).astype(int)
+    df["entries"] = df.groupby("race_id")["num"].transform("max")  # 出走頭数(枠の色の計算用)
     df = df[df["place"] > 0].copy()  # 競走中止・除外は予測の対象外
     df["date"] = pd.to_datetime(df["date"])
     df["year"] = df["date"].dt.year
@@ -172,6 +180,98 @@ def evaluate(T: pd.DataFrame, key: str = "pw", asc: bool = False) -> dict:
     )
 
 
+def top3_probs(p: np.ndarray, lam2: float, lam3: float) -> np.ndarray:
+    """1レースの勝率 → [i,j,k] の順に1・2・3着になる確率。画面の JavaScript と同じ式。"""
+    n = len(p)
+    a, b = np.power(np.clip(p, 1e-6, 1), lam2), np.power(np.clip(p, 1e-6, 1), lam3)
+    q2 = a[None, :] / (a.sum() - a)[:, None]
+    q3 = b[None, None, :] / np.maximum(b.sum() - b[:, None] - b[None, :], 1e-12)[:, :, None]
+    t = p[:, None, None] * q2[:, :, None] * q3
+    i = np.arange(n)
+    t[i, i, :] = 0
+    t[i, :, i] = 0
+    t[:, i, i] = 0
+    return t
+
+
+def combo_check(T: pd.DataFrame) -> dict:
+    """馬連・3連複の買い目(確率の高い順)が、どれくらい当たるか。λは前半で決め、後半だけで評価する。"""
+    races = []
+    for _, g in T.groupby("race_id", sort=False):
+        pl, p = g["place"].values, g["pw"].values
+        o = [np.flatnonzero(pl == k) for k in (1, 2, 3)]
+        if len(g) < 5 or any(len(x) != 1 for x in o):  # 同着は除く
+            continue
+        races.append((int(g["year"].iloc[0]), p / p.sum(), int(o[0][0]), int(o[1][0]), int(o[2][0])))
+    ys = sorted({r[0] for r in races})
+    cut = ys[len(ys) // 2]
+    first, later = [r for r in races if r[0] < cut], [r for r in races if r[0] >= cut]
+
+    def ll(rs, l2, l3):
+        s2 = s3 = 0.0
+        for _, p, i, j, k in rs:
+            a, b = p ** l2, p ** l3
+            s2 -= np.log(a[j] / (a.sum() - a[i]))
+            s3 -= np.log(b[k] / (b.sum() - b[i] - b[j]))
+        return s2 / len(rs), s3 / len(rs)
+
+    grid = [round(x, 2) for x in np.arange(0.5, 1.05, 0.05)]
+    lam2 = min(grid, key=lambda v: ll(first, v, 1.0)[0])
+    lam3 = min(grid, key=lambda v: ll(first, 1.0, v)[1])
+    q_hit = q_p = t_hit = t_p = 0.0
+    for _, p, i, j, k in later:
+        t = top3_probs(p, lam2, lam3)
+        ex = t.sum(axis=2)
+        n = len(p)
+        q = sorted(((ex[a, b] + ex[b, a], a, b) for a in range(n) for b in range(a + 1, n)), reverse=True)[:3]
+        tri = t + t.transpose(0, 2, 1) + t.transpose(1, 0, 2) + t.transpose(1, 2, 0) + t.transpose(2, 0, 1) + t.transpose(2, 1, 0)
+        ia, ib, ic = np.nonzero(np.triu(np.ones((n, n)), 1)[:, :, None] * np.triu(np.ones((n, n)), 1)[None, :, :])
+        best = np.argsort(-tri[ia, ib, ic])[:5]
+        q_p += sum(x[0] for x in q)
+        q_hit += {i, j} in [{a, b} for _, a, b in q]
+        t_p += tri[ia, ib, ic][best].sum()
+        t_hit += {i, j, k} in [{ia[x], ib[x], ic[x]} for x in best]
+    m = len(later)
+    return dict(lam2=lam2, lam3=lam3, chosen_on=[ys[0], cut - 1], tested_on=[cut, ys[-1]], races=m,
+                quinella3=dict(hit=q_hit / m, pred=q_p / m), trio5=dict(hit=t_hit / m, pred=t_p / m))
+
+
+def calibration(T: pd.DataFrame) -> list[dict]:
+    """本命に付けた確率と、実際に勝った割合。"""
+    top = T.sort_values(["race_id", "pw", "num"], ascending=[True, False, True]).groupby("race_id", sort=False).head(1)
+    out = []
+    for lo, hi in ((0, .2), (.2, .3), (.3, .4), (.4, .5), (.5, 1)):
+        g = top[(top["pw"] >= lo) & (top["pw"] < hi)]
+        if len(g) >= 50:
+            out.append(dict(lo=lo, hi=hi, n=int(len(g)), pred=float(g["pw"].mean()), actual=float(g["win"].mean())))
+    return out
+
+
+def describe(df: pd.DataFrame, years: int = 5) -> dict:
+    """場ごとの傾向(直近の数年)。人気・枠・芝ダ・距離・騎手。"""
+    d = df[df["date"] > df["date"].max() - pd.DateOffset(years=years)].copy()
+    d["pos"] = pd.cut((d["num"] - 0.5) / d["entries"], [0, 1 / 3, 2 / 3, 1], labels=["内", "中", "外"]).astype(str)
+    d["band"] = pd.cut(d["dist"], [0, 1400, 1800, 2200, 9999], labels=["〜1400m", "1401〜1800m", "1801〜2200m", "2201m〜"]).astype(str)
+    out = {}
+    for v, g in d.groupby("venue"):
+        n_r = g["race_id"].nunique()
+        if n_r < 100:
+            continue
+        fav = g[g["pop"] == 1]
+        fv = lambda x: dict(n=int(len(x)), w1=float(x["win"].mean()), w3=float(x["top3"].mean()))  # noqa: E731
+        jk = [dict(name=k, **fv(x)) for k, x in g.groupby("jockey") if len(x) >= 50]
+        w = g[g["win"] == 1]
+        out[v] = dict(
+            **{"from": g["date"].min().strftime("%Y-%m-%d"), "to": g["date"].max().strftime("%Y-%m-%d")}, n_races=int(n_r),
+            pop=[dict(k=int(k), **fv(x)) for k, x in g.groupby("pop") if 1 <= k <= 10],
+            pos=[dict(k=f"{gr} {p}", **fv(x)) for (gr, p), x in sorted(g.groupby(["ground", "pos"]), key=lambda t: (t[0][0], "内中外".index(t[0][1])))],
+            fav_ground=[dict(k=f"{a}・{b}", **fv(x)) for (a, b), x in fav.groupby(["ground", "going"]) if len(x) >= 50],
+            fav_band=[dict(k=f"{a} {b}", **fv(x)) for (a, b), x in fav.groupby(["ground", "band"]) if len(x) >= 50],
+            fav_klass=[dict(k=k, **fv(x)) for k, x in fav.groupby("klass") if len(x) >= 50],
+            pay_median=int(w["win_pay"].median()), jockeys=sorted(jk, key=lambda x: -x["w1"]))
+    return out
+
+
 def run() -> dict:
     df = add_history(load())
     years = sorted(int(y) for y in df["year"].unique())
@@ -218,7 +318,8 @@ def run() -> dict:
         value.append(dict(ratio=k, bets=int(len(b)), hit=float(b["win"].mean()), roi=float(r.mean()),
                           se=float(r.std(ddof=1) / np.sqrt(len(b))),
                           place_roi=float((b["place_pay"] / 100.0).mean())))
-    return dict(df=df, pred=pred, pred3=pred3, summary=summary, by_class=by_class, value=value,
+    return dict(calibration=calibration(T), combo=combo_check(T), describe=describe(df),
+                df=df, pred=pred, pred3=pred3, summary=summary, by_class=by_class, value=value,
                 test_years=test_years)
 
 
@@ -243,7 +344,7 @@ def build_site(res: dict) -> None:
         races.append(dict(
             id=rid, date=r0["date"].strftime("%Y-%m-%d"), venue=r0["venue"], no=int(r0["race_no"]),
             name=r0["race"], grade=r0["grade"], klass=r0["klass"],
-            ground=r0["ground"], dist=int(r0["dist"]), going=r0["going"],
+            ground=r0["ground"], dist=int(r0["dist"]), going=r0["going"], n=int(r0["entries"]),
             horses=horse_rows(g, place=lambda h: int(h["place"]), pw=lambda h: round(float(h["pw"]), 4),
                               pt=lambda h: round(float(h["pt"]), 4)),
             win_pay=int(g["win_pay"].max()),
@@ -253,10 +354,12 @@ def build_site(res: dict) -> None:
         generated=pd.Timestamp.today().strftime("%Y-%m-%d"),
         data_range=[df["date"].min().strftime("%Y-%m-%d"), last.strftime("%Y-%m-%d")],
         n_rows=int(len(df)), n_races=int(df["race_id"].nunique()),
-        test_years=res["test_years"], best=BEST, summary=res["summary"], by_class=res["by_class"], value=res["value"], races=races,
+        test_years=res["test_years"], best=BEST, summary=res["summary"], by_class=res["by_class"], value=res["value"],
+        calibration=res["calibration"], combo=res["combo"], describe=res["describe"],
     )
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    OUT_RACES.write_text(json.dumps(dict(races=races), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 def predict_upcoming() -> None:
@@ -301,7 +404,7 @@ def predict_upcoming() -> None:
         races.append(dict(
             id=rid, date=r0["date"].strftime("%Y-%m-%d"), venue=r0["venue"], no=int(r0["race_no"]),
             name=r0["race"], grade=r0["grade"], klass=r0["klass"], ground=r0["ground"], dist=int(r0["dist"]),
-            start=r0["start"] if isinstance(r0["start"], str) else "", with_odds=bool(r0["has_pop"]),
+            start=r0["start"] if isinstance(r0["start"], str) else "", n=len(g), with_odds=bool(r0["has_pop"]),
             horses=horse_rows(
                 g, odds=lambda h: None if pd.isna(h["odds"]) else float(h["odds"]),
                 pw=lambda h: round(float(h["pw"]), 4), pt=lambda h: round(float(h["pt"]), 4),

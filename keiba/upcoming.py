@@ -13,7 +13,7 @@ import time
 import requests
 from bs4 import BeautifulSoup
 
-from keiba.scrape import BASE, UA, num
+from keiba.scrape import BASE, UA, check_blocked, num
 
 TOP = "pw01dli00/F3"  # 「今週の出馬表」(JRA > 出馬表)
 _last = 0.0
@@ -29,12 +29,13 @@ def post(cname: str) -> str:
             r = requests.post(BASE + "/JRADB/accessD.html", data={"cname": cname},
                               headers={"User-Agent": UA}, timeout=60)
             _last = time.time()
+            check_blocked(r)
             if r.status_code == 200:
                 return r.content.decode("shift_jis", "ignore")
         except requests.RequestException:
             pass
         time.sleep(5 * (i + 1))
-    return ""
+    raise RuntimeError("取得失敗: 出馬表のページを取れませんでした")
 
 
 def links(html: str, prefix: str) -> list[str]:

@@ -26,6 +26,15 @@ DELAY = 1.0
 _last = 0.0
 
 
+class Blocked(RuntimeError):
+    """JRA公式がアクセスを拒否している(403)。回避や連打はせず、ただちに止める(「データなし」と取り違えない)。"""
+
+
+def check_blocked(r) -> None:
+    if r.status_code == 403:
+        raise Blocked("取得失敗: JRA公式サイトがアクセスを拒否しています(403)")
+
+
 def get(path: str) -> str:
     """キャッシュ付きGET。JRAのページはShift_JIS。"""
     global _last
@@ -39,6 +48,7 @@ def get(path: str) -> str:
         try:
             r = requests.get(BASE + path, headers={"User-Agent": UA}, timeout=30)
             _last = time.time()
+            check_blocked(r)
             if r.status_code == 404:
                 return ""
             r.raise_for_status()

@@ -19,7 +19,7 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
-from keiba.scrape import BASE, HERE, UA, parse_scope
+from keiba.scrape import BASE, HERE, UA, check_blocked, parse_scope
 
 ROWS = HERE / "_cache" / "rows"
 TODAY = time.strftime("%Y%m%d", time.gmtime(time.time() + 9 * 3600))  # 日本時間の今日
@@ -37,12 +37,13 @@ def post(path: str, cname: str) -> str:
         try:
             r = requests.post(BASE + path, data={"cname": cname}, headers={"User-Agent": UA}, timeout=60)
             _last = time.time()
+            check_blocked(r)
             if r.status_code == 200:
                 return r.content.decode("shift_jis", "ignore")
         except requests.RequestException:
             pass
         time.sleep(5 * (i + 1))
-    return ""
+    raise RuntimeError("取得失敗: 結果のページを取れませんでした")
 
 
 def links(html: str, prefix: str) -> list[str]:
@@ -115,6 +116,9 @@ def crawl(stop_year: int, start_year: int = 9999) -> None:
             if f.exists() or day_key(c) in done:
                 continue
             rows = day_rows(c)
+            if not rows:  # 空を保存すると二度と取り直さなくなる
+                print(f"{y}-{mth:02d} {c} 中身が空(次回取り直し)", flush=True)
+                continue
             f.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
             n_new += 1
             print(f"{y}-{mth:02d} {c} {len(rows)}行", flush=True)

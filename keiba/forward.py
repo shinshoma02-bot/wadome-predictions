@@ -23,6 +23,8 @@ HERE = Path(__file__).parent
 STORE = HERE / "data" / "forward.json"
 OUT = HERE / "site" / "forward.json"
 ALL = HERE / "data" / "all"
+RECENT = HERE / "site" / "recent.json"
+RECENT_DAYS = 12  # 画面の「過去の結果」に出す、直近の開催日の数
 JST = timezone(timedelta(hours=9))
 
 
@@ -61,7 +63,7 @@ def record(races: list[dict], now: datetime | None = None) -> int:
 
 
 def _results(years: set[str]) -> dict:
-    """(日付, 場, R, 馬番) -> (着順, 単勝払戻, 複勝払戻)"""
+    """(日付, 場, R, 馬番) -> (着順, 単勝払戻, 複勝払戻, 人気, 騎手, 芝ダ, 距離, 馬場)"""
     out = {}
     for y in years:
         f = ALL / f"{y}.csv.gz"
@@ -70,8 +72,30 @@ def _results(years: set[str]) -> dict:
         with gzip.open(f, "rt", encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
                 out[(row["date"], row["venue"], int(row["race_no"]), int(row["num"]))] = (
-                    int(float(row["place"] or 0)), int(float(row["win_pay"] or 0)), int(float(row["place_pay"] or 0)))
+                    int(float(row["place"] or 0)), int(float(row["win_pay"] or 0)), int(float(row["place_pay"] or 0)),
+                    int(float(row["pop"] or 0)), row["jockey"].lstrip("▲△☆★◇"), row["ground"], int(float(row["dist"] or 0)), row["going"])
     return out
+
+
+def write_recent(store: dict, res: dict) -> int:
+    """発走前に記録した予想+実際の結果(画面の「過去の結果」用)。直近の開催日だけ。"""
+    races = []
+    for v in store.values():
+        hs, info = [], None
+        for num, name, pw, odds in v["horses"]:
+            r = res.get((v["date"], v["venue"], v["no"], num))
+            info = info or r
+            hs.append(dict(num=num, name=name, pw=pw, odds=odds, place=r[0] if r else 0, pop=r[3] if r else 0,
+                           jockey=r[4] if r else "", wp=r[1] if r else 0, pp=r[2] if r else 0))
+        if not any(h["place"] == 1 for h in hs):
+            continue
+        races.append(dict(date=v["date"], venue=v["venue"], no=v["no"], name=v["name"], klass=v["klass"], grade=v["grade"],
+                          start=v["start"], snap=v["snap"], with_odds=v["with_odds"], n=len(hs),
+                          ground=info[5], dist=info[6], going=info[7], horses=hs))
+    days = sorted({r["date"] for r in races})[-RECENT_DAYS:]
+    races = sorted((r for r in races if r["date"] in days), key=lambda r: (r["date"], r["venue"], r["no"]))
+    RECENT.write_text(json.dumps(dict(races=races), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    return len(races)
 
 
 def _roi(rows: list[tuple]) -> dict:
@@ -120,7 +144,11 @@ def evaluate() -> dict:
                    [dict(name=f"期待値{k}以上の馬すべて", **_roi(v)) for k, v in ev.items()],
     )
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # 作成時刻だけの違いでは書き換えない(「更新されている」ように見えてしまうため)
+    old = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else {}
+    if {k: x for k, x in old.items() if k != "generated"} != json.loads(json.dumps({k: x for k, x in out.items() if k != "generated"})):
+        OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    write_recent(store, res)
     return out
 
 

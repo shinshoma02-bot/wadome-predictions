@@ -40,3 +40,65 @@ def test_race_normalize_sums_to_total_per_race():
     ids = pd.Series(["a", "a", "a", "b", "b"])
     out = race_normalize(p, ids, 1.0)
     assert abs(out[:3].sum() - 1) < 1e-9 and abs(out[3:].sum() - 1) < 1e-9
+
+
+def test_blocked_stops_at_once(monkeypatch):
+    """403 は「出馬表がまだ無い」と取り違えず、1回で止まる。"""
+    import pytest
+
+    from keiba import scrape, scrape_all, upcoming
+
+    calls = []
+
+    class R:
+        status_code = 403
+        content = b""
+
+    for m, run in ((upcoming, upcoming.fetch), (scrape_all, lambda: scrape_all.post("/x", "y"))):
+        calls.clear()
+        monkeypatch.setattr(m.requests, "post", lambda *a, **k: (calls.append(1), R())[1])
+        with pytest.raises(scrape.Blocked):
+            run()
+        assert len(calls) == 1
+
+
+def test_top3_probs_sum_to_one():
+    from keiba.model import top3_probs
+
+    p = np.array([0.4, 0.25, 0.15, 0.1, 0.07, 0.03])
+    t = top3_probs(p, 0.85, 0.7)
+    assert abs(t.sum() - 1) < 1e-9
+    assert np.allclose(t.sum(axis=(1, 2)), p)  # 1着の確率は元のまま
+    assert t[0, 0, 1] == t[0, 1, 1] == t[1, 0, 1] == 0
+
+
+def test_clean_jockey_removes_apprentice_marks():
+    from keiba.model import clean_jockey
+
+    assert list(clean_jockey(pd.Series(["▲和田陽希", "C.ルメール", "◇藤田菜七子"]))) == ["和田陽希", "C.ルメール", "藤田菜七子"]
+
+
+def test_recent_joins_prediction_and_result(tmp_path, monkeypatch):
+    from keiba import forward
+
+    monkeypatch.setattr(forward, "RECENT", tmp_path / "recent.json")
+    base = dict(venue="中山", no=1, name="x", klass="未勝利", grade="", start="10時00分", snap="s", with_odds=True)
+    store = {"a": dict(base, date="2026-12-05", horses=[[1, "アー", 0.6, 1.5], [2, "ベー", 0.4, 3.0]]),
+             "b": dict(base, date="2026-12-26", horses=[[1, "シー", 1.0, 1.1]])}  # 結果がまだ
+    res = {("2026-12-05", "中山", 1, 1): (2, 0, 110, 1, "騎手A", "芝", 2000, "良"),
+           ("2026-12-05", "中山", 1, 2): (1, 300, 150, 2, "騎手B", "芝", 2000, "良")}
+    assert forward.write_recent(store, res) == 1
+    import json
+    r = json.loads((tmp_path / "recent.json").read_text())["races"][0]
+    assert (r["dist"], r["n"], r["horses"][1]["place"], r["horses"][1]["wp"]) == (2000, 2, 1, 300)
+
+
+def test_keiba_routes_and_robots():
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    paths = {r.path for r in create_app(Settings(webhook_secret="x")).routes if hasattr(r, "path")}
+    assert {"/keiba/recent.json", "/keiba/races.json", "/keiba/data.json"} <= paths
+    assert "Disallow: /keiba/" in TestClient(create_app(Settings(webhook_secret="x"))).get("/robots.txt").text

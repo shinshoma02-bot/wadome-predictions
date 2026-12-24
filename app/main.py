@@ -440,6 +440,14 @@ def create_app(settings: Settings | None = None, runner_fetch=None, notifier: No
     def keiba_forward():
         return keiba_json("forward.json")
 
+    @app.get("/keiba/recent.json", include_in_schema=False)  # 発走前の予想+実際の結果(直近)
+    def keiba_recent():
+        return keiba_json("recent.json")
+
+    @app.get("/keiba/races.json", include_in_schema=False)  # 過去レースの検証用の予想と結果
+    def keiba_races():
+        return keiba_json("races.json")
+
     if site.is_dir():
         app.mount("/keiba", StaticFiles(directory=site, html=True), name="keiba")
     # 高松パチンコ台データ分析(/pachinko/)
@@ -505,7 +513,7 @@ def create_app(settings: Settings | None = None, runner_fetch=None, notifier: No
     @app.get("/robots.txt", include_in_schema=False)  # 公式データの利用許諾が取れるまで、検索エンジンに載せない
     def robots():
         from fastapi.responses import PlainTextResponse
-        return PlainTextResponse("User-agent: *\nDisallow: /boat/\n")
+        return PlainTextResponse("User-agent: *\nDisallow: /boat/\nDisallow: /keiba/\n")
 
     if boat_site.is_dir():
         app.mount("/boat", StaticFiles(directory=boat_site, html=True), name="boat")
