@@ -178,6 +178,7 @@ const TODAY=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});
 const TOMORROW=new Date(Date.now()+86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});
 const WD=['日','月','火','水','木','金','土'];
 const md=d=>{const t=new Date(d+'T00:00:00');return `${t.getMonth()+1}/${t.getDate()}(${WD[t.getDay()]})`};
+let D=null;
 let SUM=null;
 // その会場の開催状況(会場リストの説明と、休みの会場のご案内に使う)
 function venStatus(v){if(staleDays()>=4)return '更新停止中';
@@ -196,7 +197,6 @@ buildVenueSelect();
 const pc=(x,d=1)=>x==null?'-':(x*100).toFixed(d)+'%';
 const lane=n=>`<span class="lane l${n}">${n}</span>`;
 const combo=c=>c.split('-').map(lane).join(' ');
-let D=null;
 
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
