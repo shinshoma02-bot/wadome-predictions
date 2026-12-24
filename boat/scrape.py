@@ -27,6 +27,7 @@ CACHE = HERE / "_cache"
 UA = "tradeExperience-boat-research/0.1 (personal study; 1 req/sec)"
 DELAY = 1.0
 
+LOOKBACK = 180  # 抜けを探しに戻る日数の上限
 MIN_BLOCK = 200  # これより短いブロックは見出しだけ(レースの途中で取った等)=未完成とみなす
 
 _last = 0.0
@@ -154,11 +155,23 @@ def get_day(kind: str, d: date, today: date, vs=None) -> dict[str, str]:
 
 
 def resume_from(today: date) -> date:
-    """どこから取り直すか。ふだんは7日前。長く止まっていたら、最後に結果がそろった日まで戻って穴を埋める。"""
-    week = today - timedelta(days=7)
-    done = [date(int(f.stem[1:5]), int(f.stem[5:7]), int(f.stem[7:9]))
-            for v in venues.VENUES for f in venues.cache_dir(v).glob("K*.txt") if f.stat().st_size >= MIN_BLOCK]
-    return min(week, max(done)) if done else week
+    """どこから取り直すか。ふだんは7日前。結果(K)が抜けている日・未完成の日がもっと前にあれば、そこまで戻る。
+    (手動で新しい日だけ取り込んだあとでも、間の空白を見落とさない)"""
+    start = today - timedelta(days=7)
+    limit = today - timedelta(days=LOOKBACK)  # 何年も前の小さな抜けのために、大量に取り直さない
+    for v in venues.VENUES:
+        files = {f.stem[1:]: f.stat().st_size for f in venues.cache_dir(v).glob("K*.txt")}
+        if not files:
+            continue
+        first = min(files)
+        d = max(limit, date(int(first[:4]), int(first[4:6]), int(first[6:])))
+        while d < start:
+            size = files.get(f"{d:%Y%m%d}")
+            if size is None or 0 < size < MIN_BLOCK:
+                start = d
+                break
+            d += timedelta(days=1)
+    return start
 
 
 def main(a: date, b: date) -> None:

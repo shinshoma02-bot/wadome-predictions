@@ -346,7 +346,7 @@ def test_blocked_is_not_no_race(tmp_path, monkeypatch):
 
 
 def test_resume_from_goes_back_to_last_complete_day(tmp_path, monkeypatch):
-    from datetime import date
+    from datetime import date, timedelta
 
     from boat import scrape, venues
 
@@ -357,7 +357,14 @@ def test_resume_from_goes_back_to_last_complete_day(tmp_path, monkeypatch):
     assert scrape.resume_from(today) == date(2026, 12, 17)
     (c / "K20261116.txt").write_text("x" * 500)
     (c / "K20261117.txt").write_text("x" * 52)  # 途中で取った見出しだけ
-    assert scrape.resume_from(today) == date(2026, 11, 16)
+    assert scrape.resume_from(today) == date(2026, 11, 17)
+    (c / "K20261223.txt").write_text("x" * 500)  # 手動で新しい日だけ入れても、間の空白から始める
+    (c / "K20240101.txt").write_text("x" * 500)  # 何年も前の抜けまでは戻らない
+    for i in range(150):
+        d = date(2026, 6, 27) + timedelta(days=i)
+        if d < date(2026, 11, 17):
+            (c / f"K{d:%Y%m%d}.txt").write_text("x" * 500)
+    assert scrape.resume_from(today) == date(2026, 11, 17)
     monkeypatch.setattr(scrape, "fetch_lzh", lambda kind, d: b"raw")
     monkeypatch.setattr(scrape, "extract", lambda raw, kind, vs=None: {v: "y" * 500 for v in vs})
     assert scrape.get_day("K", date(2026, 11, 17), today)["15"] == "y" * 500  # 未完成は取り直す
@@ -379,3 +386,48 @@ def test_live_server_backs_off_when_blocked(monkeypatch):
     monkeypatch.setattr(httpx, "get", lambda url, **k: (calls.append(url), R())[1])
     assert boat_live._fetch("2026-12-24", 1) == {} and boat_live._fetch("2026-12-24", 2) == {}
     assert len(calls) == 1
+
+
+def _lzh(name: str, body: bytes) -> bytes:
+    """無圧縮(-lh0-)のLZHを組み立てる(テスト用)。"""
+    import struct
+
+    n = name.encode()
+    crc = 0
+    for b in body:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xA001 if crc & 1 else 0)
+    h = b"-lh0-" + struct.pack("<IIIBBB", len(body), len(body), 0x21, 0x20, 0, len(n)) + n + struct.pack("<H", crc)
+    return bytes([len(h), sum(h) & 0xFF]) + h + body + b"\0"
+
+
+def _full(kind: str) -> str:
+    t = (FX / f"boat_{kind}_20261002.txt").read_text(encoding="utf-8")
+    return t if f"15{kind}BGN" in t else f"15{kind}BGN\n{t}\n15{kind}END\n"
+
+
+def test_import_downloaded_files(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime
+
+    import pytest
+
+    from boat import import_files as imp, venues
+
+    monkeypatch.setattr(venues, "HERE", tmp_path)
+    (tmp_path / "site").mkdir()
+    b, k = tmp_path / "b261002 (1).lzh", tmp_path / "K261002.TXT"
+    b.write_bytes(_lzh("B261002.TXT", _full("B").encode("cp932")))
+    k.write_bytes(_full("K").encode("cp932"))
+    imp.main([str(b), str(k)], datetime(2026, 10, 2, 9, 0, tzinfo=imp.JST))
+    rb, eb = parse.parse_b((tmp_path / "_cache" / "B20261002.txt").read_text(encoding="utf-8"), D)
+    assert len(rb) == 12 and len(eb) == 72
+    assert (tmp_path / "_cache" / "K20261002.txt").exists()
+    live = json.loads((tmp_path / "site" / "live.json").read_text())
+    assert live["manual"] and [x["date"] for x in live["days"]] == ["2026-10-02"]
+    assert not (tmp_path / "_cache" / "14" / "B20261002.txt").exists()  # 直近の「なし」は保存しない
+    bad = tmp_path / "x.txt"
+    bad.write_text("hello")
+    with pytest.raises(imp.ImportFailed):
+        imp.main([str(bad)])

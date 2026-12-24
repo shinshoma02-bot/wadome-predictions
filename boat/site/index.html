@@ -303,6 +303,7 @@ async function pollResults(){
       c['3連単_combo']=x.tri;c['3連単_pay']=x.tri_pay;if(x.win_pay)c.win_pay=x.win_pay;if(x.kimarite)c.kimarite=x.kimarite;changed=true;
     }
     if(changed){const date=DAYS[CURI]&&DAYS[CURI].date;buildDays();showDay(Math.max(0,DAYS.findIndex(d=>d.date===date)),true)}
+    if(D.manual&&!Object.keys(res.results||{}).length){$('resNote').textContent='結果は、結果のファイルを取り込んだあとに出ます。';return}
     $('resNote').textContent=`結果は終わったレースから自動で表示されます(最終確認 ${res.asof})`;
   }catch(e){}
 }
@@ -329,7 +330,7 @@ function initStale(){
 }
 function initNext(){
   const n=D.next,c=$('nextCard');
-  if(!n||!n.title||(staleDays()>=4&&new Date((n.to||n.from)+'T23:59:59')<new Date())){c.style.display='none';return}
+  if(!n||!n.title){c.style.display='none';return}
   const t=new Date(n.from+'T00:00:00'),days=Math.round((t-new Date(new Date().toDateString()))/86400000);
   const rs=(n.racers||[]).slice(0,30);
   let h=`<h2>次の開催の下見</h2><div class="sub"><b>${n.grade||''} ${n.title}</b><br>${md(n.from)} 〜 ${md(n.to||n.from)}${days>0?`(あと${days}日)`:''} / 出場予定 ${(n.racers||[]).length}人</div>`;
@@ -356,7 +357,7 @@ function initUp(){
   const up=buildDays();
   initAlt(up);
   const ex=D.upcoming.some(r=>r.live&&r.live.boats!==undefined||r.boats.some(b=>b.px!=null));
-  $('upMeta').innerHTML=up.length?`レースをタップすると、くわしい予想と買い目が開きます。${D.live_asof?D.live_asof+' 時点':'(展示・オッズはまだ)'}の予想です。${ex?'展示タイムが出たレースは、展示を反映しています。':'展示タイムは各レースの直前に出ます。'}`:(D.next&&D.next.title?`いま${VN}は開催していません。次は <b>${md(D.next.from)} から</b>です。下は直近の結果です。`:'次の開催の番組表はまだ出ていません(前日の午後に出ます)。下は直近の結果です。');
+  $('upMeta').innerHTML=up.length?`レースをタップすると、くわしい予想と買い目が開きます。${D.live_asof?D.live_asof+' 時点':'(展示・オッズはまだ)'}の予想です。${ex?'展示タイムが出たレースは、展示を反映しています。':D.manual?'いまは番組表だけで予想しています(展示タイムとオッズは入っていません)。':'展示タイムは各レースの直前に出ます。'}`:(D.next&&D.next.title?`いま${VN}は開催していません。次は <b>${md(D.next.from)} から</b>です。下は直近の結果です。`:'次の開催の番組表はまだ出ていません(前日の午後に出ます)。下は直近の結果です。');
   if(DAYS.length)showDay(0);else $('upHead').innerHTML=`<span class="venchip">${VN}</span> レース予想`;
   pollResults();pollLive();setInterval(()=>{if(!document.hidden){pollResults();pollLive()}},60000);
 }
@@ -444,6 +445,7 @@ async function boot(){
     const r=await fetch(V==='15'?'data.json':`data_${V}.json`);
     if(!r.ok)throw new Error(VN+'のデータはまだありません');
     D=await r.json();
+    if(D.next&&(D.next.to||D.next.from)<TODAY)D.next=null;  // 終わった開催を「次の開催」に出さない
     $('meta').textContent=`最新の結果 ${md(D.last_result)}`;
     initStale();initUp();initEval();initOdds();initFwd();initTrend();initPl();initPast();
   }catch(e){$('meta').textContent='データを読み込めませんでした: '+e}

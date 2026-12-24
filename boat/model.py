@@ -525,7 +525,14 @@ def run(first_test: str | None = None, venue: str = venues.DEFAULT) -> dict:
     ws = fit3(X[done], mask[done], meta[done].reset_index(drop=True))
     last_done = meta.loc[done, "date"].max()
     wse = fit3(Xe[done], mask[done], meta[done].reset_index(drop=True))
-    up_rows = np.where(~done & (meta["date"] > last_done).values)[0]
+    livemap = {}
+    for dd in (live or {}).get("days", []):
+        for r in dd["races"]:
+            livemap[(pd.Timestamp(dd["date"]), r["race_no"])] = r
+    # 予想の対象: 結果がまだのレース。過ぎた日のものは、直前情報に載っている(結果待ち)ときだけ残す
+    now = pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None).normalize()
+    keep = np.array([d >= now or (d, int(n)) in livemap for d, n in zip(meta["date"], meta["race_no"])], bool)
+    up_rows = np.where(~done & (meta["date"] > last_done).values & keep)[0]
     P1u = np.zeros(mask.shape)
     Tu = np.zeros((len(meta), len(COMBOS)))
     P1ux = np.zeros(mask.shape)
@@ -535,10 +542,6 @@ def run(first_test: str | None = None, venue: str = venues.DEFAULT) -> dict:
         Tu[up_rows] = trifecta(X[up_rows], mask[up_rows], ws)
         P1ux[up_rows] = win_probs(Xe[up_rows], mask[up_rows], wse)
         Tux[up_rows] = trifecta(Xe[up_rows], mask[up_rows], wse)
-    livemap = {}
-    for dd in (live or {}).get("days", []):
-        for r in dd["races"]:
-            livemap[(pd.Timestamp(dd["date"]), r["race_no"])] = r
     upcoming = race_cards(e, races, meta, mask, P1u, Tu, up_rows, livemap, P1ux, Tux)
     write_pre(venue, meta, mask, Xe, names_e, wse, up_rows)
 
@@ -562,7 +565,8 @@ def run(first_test: str | None = None, venue: str = venues.DEFAULT) -> dict:
     data = {
         "venue": venue, "venue_name": venues.VENUES[venue],
         "next": nxt,
-        "built": str(date.today()), "live_asof": (live or {}).get("asof"), "last_result": str(last_done.date()),
+        "built": str(date.today()), "live_asof": (live or {}).get("asof"),
+        "manual": bool((live or {}).get("manual")),  # 手動取り込み(展示・オッズなし) "last_result": str(last_done.date()),
         "validation": ev, "forward": fwd, "describe": describe(ent, races), "racers": racer_table(ent),
         "upcoming": upcoming, "browse": browse,
         "motors": {"asof": str(last_b.date()), "list": motors},
