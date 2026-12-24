@@ -39,6 +39,8 @@ def fetch_one(job: tuple[date, int, str]) -> None:
         return
     win = upcoming.parse_win_odds(scrape.get_html(upcoming._url("oddstf", d, rno, venue)))
     o3 = upcoming.parse_3t(scrape.get_html(upcoming._url("odds3t", d, rno, venue)))
+    if not win and not o3:
+        return  # 取れなかった。空を保存すると二度と取り直さなくなる
     f.write_text(json.dumps({"win": win, "o3": o3}, ensure_ascii=False), encoding="utf-8")
 
 

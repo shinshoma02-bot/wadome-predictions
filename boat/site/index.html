@@ -79,6 +79,7 @@ details.more{padding:0}details.more>summary{padding:14px;font-weight:700;font-si
 </div>
 
 <section id="t-up">
+<div id="staleBanner"></div>
 <div id="altBanner"></div>
 <div class="card">
 <h2 id="upHead"></h2>
@@ -179,7 +180,7 @@ const WD=['日','月','火','水','木','金','土'];
 const md=d=>{const t=new Date(d+'T00:00:00');return `${t.getMonth()+1}/${t.getDate()}(${WD[t.getDay()]})`};
 let SUM=null;
 // その会場の開催状況(会場リストの説明と、休みの会場のご案内に使う)
-function venStatus(v){
+function venStatus(v){if(staleDays()>=4)return '更新停止中';
   const s=SUM&&SUM.venues&&SUM.venues[v];if(!s)return '';
   const has=d=>(s.days||[]).some(x=>x.date===d&&x.n>0);
   if(has(TODAY))return '今日あり';
@@ -319,9 +320,16 @@ async function pollLive(){
     if(ch){const date=DAYS[CURI]&&DAYS[CURI].date;showDay(Math.max(0,DAYS.findIndex(d=>d.date===date)),true)}
   }catch(e){}
 }
+// 最後の更新から何日たったか。4日以上なら「更新が止まっている」とはっきり出す(古い予想を今のものと誤解させない)
+function staleDays(){const a=(SUM&&SUM.asof)||(D&&D.live_asof);return a?Math.floor((Date.now()-new Date(a.replace(' ','T')+':00+09:00'))/86400000):0}
+function initStale(){
+  if(staleDays()<4)return;
+  const a=((SUM&&SUM.asof)||D.live_asof).slice(0,10);
+  $('staleBanner').innerHTML=`<div class="alt"><b>いま更新が止まっています(最後の更新 ${md(a)})。</b><br>公式サイトからデータを受け取れないため、新しい予想と結果を出せません。下に出ているのは止まる前の内容です。最新の番組・結果は公式サイトでご確認ください。</div>`;
+}
 function initNext(){
   const n=D.next,c=$('nextCard');
-  if(!n||!n.title){c.style.display='none';return}
+  if(!n||!n.title||(staleDays()>=4&&new Date((n.to||n.from)+'T23:59:59')<new Date())){c.style.display='none';return}
   const t=new Date(n.from+'T00:00:00'),days=Math.round((t-new Date(new Date().toDateString()))/86400000);
   const rs=(n.racers||[]).slice(0,30);
   let h=`<h2>次の開催の下見</h2><div class="sub"><b>${n.grade||''} ${n.title}</b><br>${md(n.from)} 〜 ${md(n.to||n.from)}${days>0?`(あと${days}日)`:''} / 出場予定 ${(n.racers||[]).length}人</div>`;
@@ -437,7 +445,7 @@ async function boot(){
     if(!r.ok)throw new Error(VN+'のデータはまだありません');
     D=await r.json();
     $('meta').textContent=`最新の結果 ${md(D.last_result)}`;
-    initUp();initEval();initOdds();initFwd();initTrend();initPl();initPast();
+    initStale();initUp();initEval();initOdds();initFwd();initTrend();initPl();initPast();
   }catch(e){$('meta').textContent='データを読み込めませんでした: '+e}
 }
 boot();

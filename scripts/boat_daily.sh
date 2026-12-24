@@ -6,8 +6,9 @@ cd "$(dirname "$0")/.."
 python -m pip install -q -r requirements-boat.txt
 python -m boat.cache unpack
 TODAY=$(TZ=Asia/Tokyo date +%F)
-FROM=$(TZ=Asia/Tokyo date -d "7 days ago" +%F)
-python -m boat.scrape "$FROM" "$TODAY"   # 直近1週間の穴埋め(取得済みは取りに行かない)
+export TZ=Asia/Tokyo
+FROM=$(python -m boat.scrape resume-from)  # ふだんは7日前。長く止まっていたら、最後に結果がそろった日から
+python -m boat.scrape "$FROM" "$TODAY"   # 穴埋め(取得済みは取りに行かない)。拒否(403)・失敗ならここで止まる(「開催なし」にしない)
 python -m boat.odds_hist unpack
 for V in 15 14 16; do python -m boat.odds_hist fetch "$FROM" $V; done   # 直近の締切時オッズ(検証用、丸亀・鳴門・児島)
 python -m boat.fan                        # 公式の期別成績(半年に1回新しいのが出る。取得済みは飛ばす)

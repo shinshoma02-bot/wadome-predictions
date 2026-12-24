@@ -27,44 +27,67 @@ CACHE = HERE / "_cache"
 UA = "tradeExperience-boat-research/0.1 (personal study; 1 req/sec)"
 DELAY = 1.0
 
+MIN_BLOCK = 200  # これより短いブロックは見出しだけ(レースの途中で取った等)=未完成とみなす
+
 _last = 0.0
 _lock = threading.Lock()
+_blocked = False
+
+
+class FetchError(RuntimeError):
+    """取得に失敗した(「開催なし」とは別物。空データとして保存してはいけない)。"""
+
+
+class Blocked(FetchError):
+    """公式サイトがアクセスを拒否している(403)。回避や連打はせず、ただちに止める。"""
+
+
+def _check_blocked(r=None, url: str = "") -> None:
+    global _blocked
+    if r is not None and r.status_code == 403:
+        _blocked = True
+    if _blocked:
+        raise Blocked(f"公式サイトがアクセスを拒否しています(403) {url}".strip())
 
 
 def fetch_lzh(kind: str, d: date) -> bytes | None:
-    """kind='B'|'K'。404なら None。"""
+    """kind='B'|'K'。404(まだ無い・開催なし)なら None。拒否は Blocked、その他の失敗は FetchError。"""
     global _last
     ym = d.strftime("%Y%m")
     url = f"{BASE}/{kind}/{ym}/{kind.lower()}{d.strftime('%y%m%d')}.lzh"
     for i in range(3):
         # 全スレッド合計で1秒に1リクエストまで(応答が遅いので並列で待ち時間を埋める)
         with _lock:
+            _check_blocked(url=url)
             wait = DELAY - (time.time() - _last)
             if wait > 0:
                 time.sleep(wait)
             _last = time.time()
         try:
             r = requests.get(url, headers={"User-Agent": UA}, timeout=60)
+            _check_blocked(r, url)
             if r.status_code == 404:
                 return None
             r.raise_for_status()
             return r.content
         except requests.RequestException:
             time.sleep(3 * (i + 1))
-    return None
+    raise FetchError(f"取得できませんでした: {url}")
 
 
 def get_html(url: str) -> str:
-    """公式サイトのページを取る(全スレッド合計で1秒に1リクエスト)。失敗したら空文字。"""
+    """公式サイトのページを取る(全スレッド合計で1秒に1リクエスト)。失敗したら空文字(403 の拒否だけは Blocked)。"""
     global _last
     for i in range(3):
         with _lock:
+            _check_blocked(url=url)
             wait = DELAY - (time.time() - _last)
             if wait > 0:
                 time.sleep(wait)
             _last = time.time()
         try:
             r = requests.get(url, headers={"User-Agent": UA}, timeout=60)
+            _check_blocked(r, url)
             if r.status_code == 200:
                 return r.text
             if r.status_code == 404:
@@ -107,7 +130,8 @@ def get_day(kind: str, d: date, today: date, vs=None) -> dict[str, str]:
         f = venues.cache_dir(v) / f"{kind}{d:%Y%m%d}.txt"
         # 直近で中身が空のキャッシュは、前の取得が早すぎたものなので取り直す
         stale_empty = recent and f.exists() and f.stat().st_size == 0
-        if f.exists() and not recent_k and not stale_empty:
+        partial = f.exists() and 0 < f.stat().st_size < MIN_BLOCK  # 見出しだけ=途中で取ったもの
+        if f.exists() and not recent_k and not stale_empty and not partial:
             out[v] = f.read_text(encoding="utf-8")
         else:
             need.append(v)
@@ -129,6 +153,14 @@ def get_day(kind: str, d: date, today: date, vs=None) -> dict[str, str]:
     return out
 
 
+def resume_from(today: date) -> date:
+    """どこから取り直すか。ふだんは7日前。長く止まっていたら、最後に結果がそろった日まで戻って穴を埋める。"""
+    week = today - timedelta(days=7)
+    done = [date(int(f.stem[1:5]), int(f.stem[5:7]), int(f.stem[7:9]))
+            for v in venues.VENUES for f in venues.cache_dir(v).glob("K*.txt") if f.stat().st_size >= MIN_BLOCK]
+    return min(week, max(done)) if done else week
+
+
 def main(a: date, b: date) -> None:
     today = date.today()
     days = [b - timedelta(days=i) for i in range((b - a).days + 1)]  # 新しい日から
@@ -142,6 +174,12 @@ def main(a: date, b: date) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["resume-from"]:
+        print(resume_from(date.today()))
+        sys.exit()
     s = date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else date(2023, 1, 1)
     e = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else date.today()
-    main(s, e)
+    try:
+        main(s, e)
+    except FetchError as err:
+        sys.exit(f"取得失敗: {err}")

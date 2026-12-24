@@ -28,6 +28,9 @@ WAIT_AFTER_CLOSE_MIN = 3  # 締切からこの分数たったら結果ページ�
 RETRY_SEC = 60
 MAX_FETCH_PER_CALL = 3
 
+BLOCK_WAIT_SEC = 3600  # 公式に拒否(403)されたら、この間は取りに行かない
+_blocked_until = 0.0
+
 _lock = threading.Lock()
 _results: dict[str, dict[int, dict]] = {}  # 場:日付 -> レース番号 -> 結果
 _tried: dict[tuple[str, str, int], float] = {}
@@ -60,6 +63,17 @@ def parse_result_text(text: str) -> dict:
     return out
 
 
+def _get(url: str):
+    """公式サイトから取る。拒否(403)されたら1時間は控える(None を返す)。"""
+    global _blocked_until
+    if time.time() < _blocked_until:
+        return None
+    r = httpx.get(url, headers={"User-Agent": UA}, timeout=15)
+    if r.status_code == 403:
+        _blocked_until = time.time() + BLOCK_WAIT_SEC
+    return r
+
+
 def _fetch(day: str, rno: int, venue: str = "15") -> dict:
     global _last_fetch
     wait = 1.0 - (time.time() - _last_fetch)
@@ -67,8 +81,8 @@ def _fetch(day: str, rno: int, venue: str = "15") -> dict:
         time.sleep(wait)
     _last_fetch = time.time()
     try:
-        r = httpx.get(URL.format(rno=rno, jcd=venue, ymd=day.replace("-", "")), headers={"User-Agent": UA}, timeout=15)
-        if r.status_code == 200:
+        r = _get(URL.format(rno=rno, jcd=venue, ymd=day.replace("-", "")))
+        if r is not None and r.status_code == 200:
             return parse_result_text(page_text(r.text))
     except httpx.HTTPError:
         pass
@@ -189,9 +203,8 @@ def _fetch_before(day: str, rno: int, venue: str) -> dict[int, float]:
     _throttle()
     ex: dict[int, float] = {}
     try:
-        r = httpx.get(BEFORE_URL.format(rno=rno, jcd=venue, ymd=day.replace("-", "")),
-                      headers={"User-Agent": UA}, timeout=15)
-        if r.status_code == 200:
+        r = _get(BEFORE_URL.format(rno=rno, jcd=venue, ymd=day.replace("-", "")))
+        if r is not None and r.status_code == 200:
             ex = parse_ex(r.text)
     except httpx.HTTPError:
         pass

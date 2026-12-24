@@ -202,12 +202,12 @@ def test_scrape_all_venues_from_one_download(tmp_path, monkeypatch):
     monkeypatch.setattr(venues, "HERE", tmp_path)
     calls = []
     monkeypatch.setattr(scrape, "fetch_lzh", lambda kind, d: (calls.append((kind, d)), b"raw")[1])
-    monkeypatch.setattr(scrape, "extract", lambda raw, kind, vs=None: {"15": "MARUGAME", "14": "NARUTO", "16": ""})
+    monkeypatch.setattr(scrape, "extract", lambda raw, kind, vs=None: {"15": "MARUGAME" * 50, "14": "NARUTO" * 50, "16": ""})
     today = date(2026, 11, 10)
     old = scrape.get_day("B", date(2026, 10, 1), today)
-    assert old == {"15": "MARUGAME", "14": "NARUTO", "16": ""} and len(calls) == 1
-    assert (tmp_path / "_cache" / "B20261001.txt").read_text(encoding="utf-8") == "MARUGAME"  # 丸亀は昔からの場所
-    assert (tmp_path / "_cache" / "14" / "B20261001.txt").read_text(encoding="utf-8") == "NARUTO"
+    assert old == {"15": "MARUGAME" * 50, "14": "NARUTO" * 50, "16": ""} and len(calls) == 1
+    assert (tmp_path / "_cache" / "B20261001.txt").read_text(encoding="utf-8") == "MARUGAME" * 50  # 丸亀は昔からの場所
+    assert (tmp_path / "_cache" / "14" / "B20261001.txt").read_text(encoding="utf-8") == "NARUTO" * 50
     assert (tmp_path / "_cache" / "16" / "B20261001.txt").exists()  # 昔の日の空=開催なしとして保存
     scrape.get_day("B", date(2026, 10, 1), today)
     assert len(calls) == 1  # 全部そろっているので取り直さない
@@ -312,3 +312,70 @@ def test_live_pred_endpoint_outside_window(tmp_path):
     r = c.get("/boat/live_pred.json?v=14")
     assert r.status_code == 200 and "races" in r.json()
     assert c.get("/boat/live_pred.json?v=99").status_code == 404
+
+
+def test_blocked_is_not_no_race(tmp_path, monkeypatch):
+    """403 は「開催なし」にしない: 1回で止まり、空ファイルを残さない。"""
+    from datetime import date
+
+    import pytest
+
+    from boat import odds_hist, scrape, venues
+
+    monkeypatch.setattr(venues, "HERE", tmp_path)
+    monkeypatch.setattr(scrape, "_blocked", False)
+    monkeypatch.setattr(scrape.time, "sleep", lambda s: None)
+    calls = []
+
+    class R:
+        status_code = 403
+        text = content = ""
+
+    monkeypatch.setattr(scrape.requests, "get", lambda url, **k: (calls.append(url), R())[1])
+    with pytest.raises(scrape.Blocked):
+        scrape.main(date(2026, 10, 1), date(2026, 10, 5))
+    with pytest.raises(scrape.Blocked):
+        scrape.get_html("https://example.test/")
+    assert len(calls) <= 8  # 並列で出ていた分まで。以後は送らない
+    assert not list(tmp_path.rglob("*.txt"))
+    # オッズが空のときも保存しない
+    venues.odds_cache("15").mkdir(parents=True)
+    monkeypatch.setattr(scrape, "get_html", lambda url: "")
+    odds_hist.fetch_one((date(2026, 10, 1), 1, "15"))
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_resume_from_goes_back_to_last_complete_day(tmp_path, monkeypatch):
+    from datetime import date
+
+    from boat import scrape, venues
+
+    monkeypatch.setattr(venues, "HERE", tmp_path)
+    c = venues.cache_dir("15")
+    c.mkdir(parents=True)
+    today = date(2026, 12, 24)
+    assert scrape.resume_from(today) == date(2026, 12, 17)
+    (c / "K20261116.txt").write_text("x" * 500)
+    (c / "K20261117.txt").write_text("x" * 52)  # 途中で取った見出しだけ
+    assert scrape.resume_from(today) == date(2026, 11, 16)
+    monkeypatch.setattr(scrape, "fetch_lzh", lambda kind, d: b"raw")
+    monkeypatch.setattr(scrape, "extract", lambda raw, kind, vs=None: {v: "y" * 500 for v in vs})
+    assert scrape.get_day("K", date(2026, 11, 17), today)["15"] == "y" * 500  # 未完成は取り直す
+
+
+def test_live_server_backs_off_when_blocked(monkeypatch):
+    import httpx
+
+    from app import boat_live
+
+    calls = []
+
+    class R:
+        status_code = 403
+        text = ""
+
+    monkeypatch.setattr(boat_live, "_blocked_until", 0.0)
+    monkeypatch.setattr(boat_live.time, "sleep", lambda s: None)
+    monkeypatch.setattr(httpx, "get", lambda url, **k: (calls.append(url), R())[1])
+    assert boat_live._fetch("2026-12-24", 1) == {} and boat_live._fetch("2026-12-24", 2) == {}
+    assert len(calls) == 1
